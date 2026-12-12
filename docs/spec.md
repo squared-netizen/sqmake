@@ -362,6 +362,8 @@ of one. It is kept under `$SQMAKE_CACHE_SIZE` megabytes (512 unless said;
 one APK's worth is about 70 MB): after a build over it, the entries used
 longest ago go until it is under four fifths of it (0.9.1).
 
+For setup instructions, see [Using sqmake's shared build cache](shared-cache.md).
+
 ### 6.4 The compile database (decided 2026-11-25, 0.13.0)
 
 Every build writes `<build>/compile_commands.json`: each compile the
