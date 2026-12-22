@@ -17,6 +17,8 @@
 #   conventions    include(), library{} with usage requirements, exe{} and
 #                  shlib{}, a target of several commands, apk{} (a stub
 #                  apkpack that records what it is asked)
+#   the sandbox    squared's sq.lua: a build file stopped at its step and
+#                  memory caps, nothing outside the state in reach
 #   clean          the outputs and the state gone
 #
 # CXX is the compiler (clang++ by default).
@@ -558,6 +560,23 @@ again=$(cd hand && SQMAKE_CACHE=$PWD/../stdcache "$sqmake" std -std=c++23 -stdli
 other=$(cd hand && SQMAKE_CACHE=$PWD/../stdcache "$sqmake" std -std=c++26 -stdlib=libc++ 2>/dev/null)
 [ "$other" != "$args" ] || die "sqmake std gave one module for two -std"
 ok "sqmake std: import std for a hand build, made once for the flags, another for other flags"
+
+# The sandbox (squared's sq.lua): a build file that never ends is stopped at
+# the step cap, naming its line; one that grows forever at the memory cap;
+# what reaches outside the state is not there; print writes where exec does.
+mkdir -p sandbox/loop sandbox/grow sandbox/outside
+printf 'print("before the loop")\nwhile true do end\n' > sandbox/loop/build.lua
+st=0; (cd sandbox/loop && "$sqmake" > out.txt 2>&1) || st=$?
+[ "$st" != 0 ] && grep -q 'before the loop' sandbox/loop/out.txt && grep -q 'build.lua:2: ran past 100 million steps' sandbox/loop/out.txt ||
+    die "a build file that never ends: $(cat sandbox/loop/out.txt)"
+printf 'local t = {}\nwhile true do t[#t + 1] = string.rep("x", 4096) .. #t end\n' > sandbox/grow/build.lua
+st=0; (cd sandbox/grow && "$sqmake" > out.txt 2>&1) || st=$?
+[ "$st" != 0 ] && grep -q 'not enough memory' sandbox/grow/out.txt || die "a build file that grows forever: $(cat sandbox/grow/out.txt)"
+printf 'assert(io == nil and require == nil and load == nil and debug == nil and os.execute == nil)\nprint("inside")\n' > sandbox/outside/build.lua
+(cd sandbox/outside && "$sqmake" no-such-goal > out.txt 2>&1) || true
+grep -q '^inside$' sandbox/outside/out.txt && ! grep -q 'assertion failed' sandbox/outside/out.txt ||
+    die "a build file reached outside the sandbox: $(cat sandbox/outside/out.txt)"
+ok "the sandbox: a build file stopped at the step and memory caps, nothing outside in reach, print kept"
 
 "$sqmake" clean > /dev/null
 [ ! -e build/hello ] && [ ! -e build/.sqmake/state ] || die "clean left files"

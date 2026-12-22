@@ -39,9 +39,10 @@ if [ -z "${STD_CPPM:-}" ]; then
 fi
 [ -f "${STD_CPPM:-}" ] || { echo "bootstrap: no libc++ std.cppm (set STD_CPPM)" >&2; exit 1; }
 
-mkdir -p "$B/pcm" "$B/obj/lua" "$B/obj/sq.data"
+mkdir -p "$B/pcm" "$B/obj/lua" "$B/obj/sq.data" "$B/obj/sq.lua"
 say() { echo "bootstrap: $*"; }
-FLAGS="-std=c++23 $STDLIB -pthread $OPT -w -Ithird_party/lua -isystem third_party/yyjson-0.12.0/src -fprebuilt-module-path=$B/pcm -fmodule-file=std=$B/pcm/std.pcm"
+SQL=third_party/squared-lua
+FLAGS="-std=c++23 $STDLIB -pthread $OPT -w -I$SQL/lua -isystem third_party/yyjson-0.12.0/src -fprebuilt-module-path=$B/pcm -fmodule-file=std=$B/pcm/std.pcm"
 
 say "std"
 "$CXX" -std=c++23 $STDLIB -pthread $OPT -Wno-reserved-module-identifier --precompile "$STD_CPPM" -o "$B/pcm/std.pcm"
@@ -49,7 +50,7 @@ say "std"
 
 say "lua"
 lua_objs=
-for f in third_party/lua/*.c; do
+for f in $SQL/lua/*.c; do
   case $f in */lua.c|*/luac.c) continue ;; esac
   o=$B/obj/lua/${f##*/}.o
   "$CXX" -x c++ -std=c++23 $STDLIB $OPT -w -DLUA_USE_POSIX -c "$f" -o "$o"
@@ -73,12 +74,21 @@ unit "$SQD/module.cppm" sq.data
 "$CXX" $FLAGS -c "$SQD/src/json_value.cpp" -o "$B/obj/sq.data/json_value.cpp.o"
 "$CC" $OPT -w -c third_party/yyjson-0.12.0/src/yyjson.c -o "$B/obj/yyjson.o"
 
+say "sq.errors, sq.lua"
+unit "$SQL/errors/error.cppm" sq.errors-error
+unit "$SQL/errors/map_guard.cppm" sq.errors-map_guard
+unit "$SQL/errors/module.cppm" sq.errors
+"$CXX" $FLAGS -c "$SQL/errors/src/map_guard.cpp" -o "$B/obj/sq.lua/map_guard.cpp.o"
+unit "$SQL/sandbox.cppm" sq.lua-sandbox
+unit "$SQL/module.cppm" sq.lua
+"$CXX" $FLAGS -c "$SQL/src/sandbox.cpp" -o "$B/obj/sq.lua/sandbox.cpp.o"
+
 say "sqmake"
 for m in graph state sha256 cache run scan toolchain lua call; do
   unit "src/$m.cppm" "sqmake.$m"
 done
 objs="$B/obj/std.o"
-for o in "$B"/obj/*.o "$B"/obj/sq.data/*.o; do
+for o in "$B"/obj/*.o "$B"/obj/sq.data/*.o "$B"/obj/sq.lua/*.o; do
   [ "$o" = "$B/obj/std.o" ] || objs="$objs $o"
 done
 "$CXX" $FLAGS tools/sqmake.cpp $objs "$B/liblua.a" $STDLIB -pthread -o "$B/sqmake"
