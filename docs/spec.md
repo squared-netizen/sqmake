@@ -407,7 +407,7 @@ package has `llvm-ar` and no `ar`, so a build file that sets no toolchain
   own (in sqterm: `pkg install sqmake`), never folded into another tool's
   binary.
 
-### 7.2 Lua state (decided)
+### 7.2 Lua state (decided; one sandbox since 0.13.3)
 
 sqmake works alone and embedded; the host decides who owns the Lua state:
 
