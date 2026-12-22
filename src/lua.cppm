@@ -52,6 +52,8 @@ module;
 export module sqmake.lua;
 
 import std;
+import sq.data;
+import sq.lua;
 import sqmake.graph;
 import sqmake.run;
 import sqmake.scan;
@@ -367,11 +369,14 @@ public:
     static std::expected<std::unique_ptr<Context>, std::string> create(Options o) {
         std::unique_ptr<Context> c(new Context);
         c->owned_ = o.lua.state == nullptr;
-        c->L_ = c->owned_ ? luaL_newstate() : o.lua.state;
+        // squared's sandbox (sq.lua): a state of sqmake's own on its budget,
+        // or the host's state, whose allocator and hook stay the host's.
+        c->sandbox_ = c->owned_ ? std::make_unique<sq::lua::Sandbox>()
+                                : std::make_unique<sq::lua::Sandbox>(sq::lua::borrowed, o.lua.state);
+        c->L_ = c->sandbox_->state();
         if (!c->L_) return std::unexpected("cannot make a Lua state");
         const lua_Number v = lua_version(c->L_);
         if (v < 504 || v >= 505) return std::unexpected(std::format("Lua {}: sqmake needs Lua 5.4", v));
-        if (c->owned_) luaL_openlibs(c->L_);
         c->debug_ = o.debug;
         c->out_ = o.out;
         return c;
@@ -381,7 +386,7 @@ public:
         if (!owned_ && L_ && env_ref_ != LUA_NOREF) luaL_unref(L_, LUA_REGISTRYINDEX, env_ref_);
         if (!owned_ && L_)
             for (int ref : refs_) luaL_unref(L_, LUA_REGISTRYINDEX, ref);
-        if (owned_ && L_) lua_close(L_);
+        // The sandbox closes a state of sqmake's own, and leaves a host's open.
     }
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -393,42 +398,27 @@ public:
         if (!in) return std::unexpected("cannot read " + file.string());
         const std::string text((std::istreambuf_iterator<char>(in)), {});
         lua_State* L = L_;
-        // The environment: the API and Lua's safe libraries.
-        lua_newtable(L);
+        // The environment: sq.lua's (Lua's safe libraries, the base functions
+        // that reach nothing outside, os.getenv), and sqmake's API.
+        const std::array<sq::lua::ApiFunction, 12> api{{
+            {"target", &Context::l_target, this},
+            {"glob", &Context::l_glob, this},
+            {"default", &Context::l_default, this},
+            {"module_unit", &Context::l_module_unit, this},
+            {"std_used", &Context::l_std_used, this},
+            {"sdk_toolchain", &Context::l_sdk_toolchain, this},
+            {"include", &Context::l_include, this},
+            {"write_file", &Context::l_write_file, this},
+            {"exec", &Context::l_exec, this},
+            {"read_file", &Context::l_read_file, this},
+            {"defaults", &Context::l_defaults, this},
+            {"print", &Context::l_print, this},
+        }};
+        sandbox_->add(api);
+        sandbox_->push_environment();
         const int env = lua_gettop(L);
         lua_pushvalue(L, env);
         env_ref_ = luaL_ref(L, LUA_REGISTRYINDEX);
-        auto api = [&](const char* name, lua_CFunction f) {
-            lua_pushlightuserdata(L, this);
-            lua_pushcclosure(L, f, 1);
-            lua_setfield(L, env, name);
-        };
-        api("target", &Context::l_target);
-        api("glob", &Context::l_glob);
-        api("default", &Context::l_default);
-        api("module_unit", &Context::l_module_unit);
-        api("std_used", &Context::l_std_used);
-        api("sdk_toolchain", &Context::l_sdk_toolchain);
-        api("include", &Context::l_include);
-        api("write_file", &Context::l_write_file);
-        api("exec", &Context::l_exec);
-        api("read_file", &Context::l_read_file);
-        api("defaults", &Context::l_defaults);
-        for (const char* lib : {"string", "table", "math", "utf8"}) {
-            lua_getglobal(L, lib);
-            lua_setfield(L, env, lib);
-        }
-        for (const char* f : {"ipairs", "pairs", "next", "type", "tostring", "tonumber", "error", "assert", "select", "pcall",
-                              "print", "rawget", "rawset", "rawequal", "rawlen", "setmetatable", "getmetatable"}) {
-            lua_getglobal(L, f);
-            lua_setfield(L, env, f);
-        }
-        lua_newtable(L);
-        lua_getglobal(L, "os");
-        lua_getfield(L, -1, "getenv");
-        lua_setfield(L, -3, "getenv");
-        lua_pop(L, 1);
-        lua_setfield(L, env, "os");
         // Embedded: the API also in the host's own `sqmake` table.
         if (!owned_) {
             lua_pushvalue(L, env);
@@ -646,6 +636,26 @@ private:
     }
 
     /// defaults(): what `sqmake` builds when given no goal, so far.
+    /// print(...): Lua's own, but to where exec() writes (stderr under `call`,
+    /// whose stdout is the response).
+    static int l_print(lua_State* L) {
+        Context& c = self(L);
+        std::string line;
+        const int n = lua_gettop(L);
+        for (int i = 1; i <= n; ++i) {
+            std::size_t size = 0;
+            const char* text = luaL_tolstring(L, i, &size);
+            if (i > 1) line += '\t';
+            line.append(text, size);
+            lua_pop(L, 1);
+        }
+        line += '\n';
+        std::FILE* to = c.out_ == 2 ? stderr : stdout;
+        std::fwrite(line.data(), 1, line.size(), to);
+        std::fflush(to);
+        return 0;
+    }
+
     static int l_defaults(lua_State* L) {
         const auto& d = self(L).defaults_;
         lua_createtable(L, static_cast<int>(d.size()), 0);
@@ -1004,6 +1014,7 @@ private:
     std::vector<Unit> units_;
     bool std_used_ = false;
     std::string fingerprint_;
+    std::unique_ptr<sq::lua::Sandbox> sandbox_;
     lua_State* L_ = nullptr;
     bool owned_ = true;
     bool debug_ = false;
@@ -1026,70 +1037,52 @@ std::expected<ToolchainDescription, std::string> read_toolchain_description(cons
     std::ifstream in(file, std::ios::binary);
     if (!in) return std::unexpected(std::format("cannot read {}", file.string()));
     const std::string text((std::istreambuf_iterator<char>(in)), {});
-    lua_State* L = luaL_newstate();
-    if (!L) return std::unexpected("cannot make a Lua state");
-    struct Close {
-        lua_State* L;
-        ~Close() { lua_close(L); }
-    } close{L};
-    const std::string name = "@" + file.string();
-    if (luaL_loadbufferx(L, text.data(), text.size(), name.c_str(), "t") != LUA_OK) return std::unexpected(lua_tostring(L, -1));
-    lua_newtable(L);
-    const int values = lua_gettop(L);
-    lua_pushvalue(L, values);
-    lua_setupvalue(L, -3, 1);  // _ENV: an empty table, then what the file sets
-    lua_pushvalue(L, values - 1);
-    if (lua_pcall(L, 0, 0, 0) != LUA_OK) return std::unexpected(lua_tostring(L, -1) ? lua_tostring(L, -1) : "an error");
+    // squared's settings reader (sq.lua): an empty environment, nothing to call.
+    std::string message;
+    const auto read = sq::lua::read_settings(text, "@" + file.string(), &message);
+    if (!read.has_value()) return std::unexpected(message.empty() ? std::string(read.error().what()) : message);
+    const sq::data::JsonValue& values = *read;
     std::string why;
-    auto field = [&](int table, const char* key) {
-        lua_getfield(L, table, key);
-        return lua_gettop(L);
+    auto text_of = [&](const sq::data::JsonValue& table, const char* key, bool required) {
+        const sq::data::JsonValue* v = table.find(key);
+        if (v != nullptr && v->string_if() != nullptr) return *v->string_if();
+        if (required && why.empty()) why = std::format("{}: {} is not text", file.string(), key);
+        return std::string{};
     };
-    auto text_of = [&](int table, const char* key, bool required) {
-        const int at = field(table, key);
-        std::string out;
-        if (lua_type(L, at) == LUA_TSTRING) out = lua_tostring(L, at);
-        else if (required && why.empty()) why = std::format("{}: {} is not text", file.string(), key);
-        lua_settop(L, at - 1);
-        return out;
+    auto number_of = [&](const sq::data::JsonValue& table, const char* key) {
+        const sq::data::JsonValue* v = table.find(key);
+        if (v != nullptr && v->signed_integer_if() != nullptr) return static_cast<int>(*v->signed_integer_if());
+        if (why.empty()) why = std::format("{}: {} is not a whole number", file.string(), key);
+        return 0;
     };
-    auto number_of = [&](int table, const char* key) {
-        const int at = field(table, key);
-        int out = 0;
-        if (lua_isinteger(L, at)) out = static_cast<int>(lua_tointeger(L, at));
-        else if (why.empty()) why = std::format("{}: {} is not a whole number", file.string(), key);
-        lua_settop(L, at - 1);
-        return out;
-    };
-    auto list_of = [&](int table, const char* key) {
-        const int at = field(table, key);
+    auto list_of = [&](const sq::data::JsonValue& table, const char* key) {
         std::vector<std::string> out;
-        if (lua_istable(L, at)) {
-            const lua_Integer n = luaL_len(L, at);
-            for (lua_Integer i = 1; i <= n; ++i) {
-                lua_geti(L, at, i);
-                if (lua_type(L, -1) == LUA_TSTRING) out.emplace_back(lua_tostring(L, -1));
-                else if (why.empty()) why = std::format("{}: {}[{}] is not text", file.string(), key, i);
-                lua_pop(L, 1);
-            }
-        } else if (why.empty()) why = std::format("{}: {} is not a list", file.string(), key);
-        lua_settop(L, at - 1);
+        const sq::data::JsonValue* v = table.find(key);
+        const sq::data::JsonValue::Array* list = v != nullptr ? v->array_if() : nullptr;
+        // An empty table reads as a record: an empty list all the same.
+        const bool empty = v != nullptr && v->object_if() != nullptr && v->object_if()->empty();
+        if (list == nullptr && !empty) {
+            if (why.empty()) why = std::format("{}: {} is not a list", file.string(), key);
+            return out;
+        }
+        if (list == nullptr) return out;
+        for (std::size_t i = 0; i < list->size(); ++i) {
+            if ((*list)[i].string_if() != nullptr) out.push_back(*(*list)[i].string_if());
+            else if (why.empty()) why = std::format("{}: {}[{}] is not text", file.string(), key, i + 1);
+        }
         return out;
     };
     auto place_of = [&](const char* key) {
         ToolchainPlace p;
-        const int at = field(values, key);
-        if (!lua_istable(L, at)) {
+        const sq::data::JsonValue* at = values.find(key);
+        if (at == nullptr || at->object_if() == nullptr) {
             if (why.empty()) why = std::format("{}: {} is not a table", file.string(), key);
-        } else {
-            p.env = text_of(at, "env", true);
-            const int under = field(at, "prefix");
-            if (lua_type(L, under) == LUA_TSTRING) p.under_prefix = lua_tostring(L, under);
-            lua_settop(L, under - 1);
-            p.otherwise = text_of(at, "otherwise", false);
-            p.install = text_of(at, "install", false);
+            return p;
         }
-        lua_settop(L, at - 1);
+        p.env = text_of(*at, "env", true);
+        p.under_prefix = text_of(*at, "prefix", false);
+        p.otherwise = text_of(*at, "otherwise", false);
+        p.install = text_of(*at, "install", false);
         return p;
     };
     ToolchainDescription d;

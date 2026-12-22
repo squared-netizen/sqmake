@@ -424,8 +424,18 @@ auto ctx = sqmake::Context::create({.lua = {L}});    // the host passes one
   hook into sqmake beyond that API.
 - **Version:** `create()` refuses anything but Lua 5.4, as a
   `std::expected` error.
-- **Sandbox:** a build file runs in its own environment table and reaches the
-  host's globals only where the host allows it.
+- **Sandbox:** a build file runs in squared's one Lua sandbox (sq.lua,
+  vendored in `third_party/squared-lua`): its own environment table with
+  Lua's safe libraries, the base functions that reach nothing outside,
+  `os.getenv`, `print` (to where `exec` writes) and sqmake's API; it reaches
+  the host's globals only where the host allows it.
+- **Budget:** alone, the state has sq.lua's budget, 64 MiB of heap and 100
+  million steps, so a build file that never ends stops with its line instead
+  of hanging the Runner (squared's own build uses about 348 KB and 209
+  thousand steps). Embedded, the allocator and hook are the host's, and so is
+  the budget.
+- **Settings files** (`build/toolchain.lua`) are read by sq.lua's
+  `read_settings`: an empty environment, nothing to call, values only.
 
 ## 8. Not sqmake's
 
