@@ -352,6 +352,11 @@ end
 
 export namespace sqmake {
 
+/// sqmake's version: `sqmake --version`, the call protocol's, and what a
+/// build file reads as `mode.sqmake` (squared's build/version.lua stamps it
+/// into the app: docs/plans/versions.md in squared's repository).
+inline constexpr std::string_view tool_version = "0.14.1";
+
 /// A toolchain description (build/toolchain.lua), values only; defined below.
 std::expected<ToolchainDescription, std::string> read_toolchain_description(const std::filesystem::path& file);
 
@@ -596,6 +601,8 @@ private:
         lua_setfield(L, -2, "debug");
         lua_pushstring(L, debug_ ? "debug" : "release");
         lua_setfield(L, -2, "name");
+        lua_pushlstring(L, tool_version.data(), tool_version.size());
+        lua_setfield(L, -2, "sqmake");
         lua_setfield(L, env, "mode");
         if (debug_ && separate) {
             lua_getfield(L, env, "toolchain");
