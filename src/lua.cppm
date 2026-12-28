@@ -259,16 +259,22 @@ end
 -- Android app's native library); built by default.
 function shlib(t) return linked(t, "shlib") end
 
--- action{name=, needs={...}, cmd={...} or cmds={{...}, ...} or call=, desc=}: a
--- named command (`sqmake install`), run each time a goal names it, after
--- what it needs is built, attached to the terminal. Never a default. What
--- it does is the build file's: sqmake only runs it.
+-- action{name=, needs={...}, cmd={...} or cmds={{...}, ...} or call=, desc=,
+-- group=}: a named command (`sqmake install`), run each time a goal names
+-- it, after what it needs is built, attached to the terminal. Never a
+-- default. What it does is the build file's: sqmake only runs it. `group`
+-- says where a tool lists it (sqIDE's Home card, its Commands heading,
+-- sqmake's list of actions): one word, "other" when not given.
 function action(t)
   local name = t.name or error("action: a name", 2)
   if verb_names[name] then
     error("action: " .. name .. " is one of sqmake's verbs: verb(\"" .. name .. "\", {...}) says what it does", 2)
   end
-  target{out = name, ins = t.needs or {}, cmd = t.cmd, cmds = t.cmds, call = t.call, desc = t.desc or name, action = true}
+  if t.group ~= nil and (type(t.group) ~= "string" or not t.group:match("^[%w_%-]+$")) then
+    error("action: " .. name .. ": group is one word (letters, digits, - or _)", 2)
+  end
+  target{out = name, ins = t.needs or {}, cmd = t.cmd, cmds = t.cmds, call = t.call, desc = t.desc or name,
+         group = t.group, action = true}
   return name
 end
 
@@ -518,6 +524,8 @@ private:
         if (lua_isstring(L, -1)) t.depfile = lua_tostring(L, -1);
         lua_getfield(L, 1, "desc");
         if (lua_isstring(L, -1)) t.description = lua_tostring(L, -1);
+        lua_getfield(L, 1, "group");
+        if (lua_isstring(L, -1)) t.group = lua_tostring(L, -1);
         lua_getfield(L, 1, "action");
         t.action = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);

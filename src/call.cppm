@@ -38,7 +38,7 @@ export namespace sqmake {
 
 using sq::data::JsonValue;
 
-inline constexpr std::string_view tool_version = "0.13.3";
+inline constexpr std::string_view tool_version = "0.14.0";
 
 namespace calldetail {
 
@@ -187,7 +187,7 @@ inline JsonValue describe() {
              {"plan", JsonValue(O{{"summary", JsonValue("the targets a build needs, in order, with their commands")},
                                   {"args", JsonValue(O{{"dir", dir}, {"file", file}, {"goals", goals},
                                                        {"debug", arg("boolean", "the debug build")}})},
-                                  {"result", JsonValue("{targets: [{outputs, inputs, command, description, action}], verbs, actions: [{name, description}]}")}})},
+                                  {"result", JsonValue("{targets: [{outputs, inputs, command, description, action}], verbs, actions: [{name, description, group}]}")}})},
              {"clean", JsonValue(O{{"summary", JsonValue("remove the build file's outputs and the state")},
                                    {"args", JsonValue(O{{"dir", dir}, {"file", file}, {"debug", arg("boolean", "the debug build's")}})},
                                    {"result", JsonValue("{removed}")}})},
@@ -291,7 +291,8 @@ inline JsonValue call(const JsonValue& request) {
             if (!t.action || t.outputs.empty()) continue;
             if (is_verb(t.outputs.front())) continue;  // a verb is offered as one
             actions.emplace_back(JsonValue::Object{{"name", JsonValue(t.outputs.front())},
-                                                   {"description", JsonValue(t.description)}});
+                                                   {"description", JsonValue(t.description)},
+                                                   {"group", JsonValue(t.group.empty() ? std::string("other") : t.group)}});
         }
         return ok(JsonValue(JsonValue::Object{{"targets", JsonValue(std::move(targets))},
                                               {"verbs", strings_json(said)},

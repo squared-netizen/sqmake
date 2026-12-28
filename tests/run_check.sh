@@ -226,10 +226,15 @@ target{out = "out.txt", ins = {}, cmd = {"touch", "out.txt"}, desc = "touch"}
 default("out.txt")
 verb("run", {needs = {"out.txt"}, call = function() return 0 end})
 action{name = "logcat", desc = "the device's log", cmd = {"echo", "log"}}
+action{name = "dev-tiles", desc = "the dev art", group = "build", cmd = {"echo", "tiles"}}
 LUA
 echo '{"sq": 1, "command": "plan", "args": {"dir": "acts"}}' | "$sqmake" call > resp.json || die "call plan, actions: $(cat resp.json)"
-[ "$(json 'd["result"]["verbs"], [a["name"] for a in d["result"]["actions"]]' < resp.json)" = "(['build', 'run'], ['logcat'])" ] ||
-    die "call plan: verbs and actions: $(cat resp.json)"
+[ "$(json 'd["result"]["verbs"], sorted((a["name"], a["group"]) for a in d["result"]["actions"])' < resp.json)" = "(['build', 'run'], [('dev-tiles', 'build'), ('logcat', 'other')])" ] ||
+    die "call plan: verbs and actions, with their groups: $(cat resp.json)"
+# A group is one word.
+mkdir -p badgroup
+echo 'action{name = "x", group = "two words", cmd = {"true"}}' > badgroup/build.lua
+! "$sqmake" -C badgroup x 2> err.txt > /dev/null && grep -q "group is one word" err.txt || die "a group of two words: $(cat err.txt)"
 touch mods/src/main.cpp
 echo '{"sq": 1, "command": "build", "args": {"dir": "mods", "explain": true}}' | "$sqmake" call 2> /dev/null > resp.json
 [ "$(json 'd["ok"], d["result"]["ran"], d["result"]["explained"]' < resp.json)" = "(True, 2, True)" ] || die "call build, explain: $(cat resp.json)"
