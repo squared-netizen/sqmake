@@ -38,7 +38,7 @@ export namespace sqmake {
 
 using sq::data::JsonValue;
 
-inline constexpr std::string_view tool_version = "0.14.0";
+// tool_version is sqmake.lua's (a build file reads it as mode.sqmake).
 
 namespace calldetail {
 

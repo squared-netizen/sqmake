@@ -505,6 +505,15 @@ printf 'exec{"true"}\n' > vb/bad.lua
 grep -q 'exec: only inside a verb' vb/out.txt || die "exec outside a call: $(cat vb/out.txt)"
 ok "verbs: the build file's, the last said wins; call and exec; --debug and .sqmake.lua; unsaid verbs and misuse said"
 
+# mode.sqmake: the build file reads which sqmake runs it (squared's version
+# stamp writes it into an app), the same text as --version.
+mkdir -p mv
+printf 'print("sqmake is " .. mode.sqmake)\ntarget{out = "build/v.txt", ins = {"build.lua"}, cmd = {"touch", "build/v.txt"}}\ndefault("build/v.txt")\n' > mv/build.lua
+(cd mv && "$sqmake" > out.txt 2>&1) || die "mode.sqmake: $(cat mv/out.txt)"
+version=$("$sqmake" --version)
+grep -qx "sqmake is ${version#sqmake }" mv/out.txt || die "mode.sqmake: $(cat mv/out.txt)"
+ok "mode.sqmake: the version a build file reads is --version's"
+
 # The shared cache: two workspaces compiling the same sources (one copy at
 # one path, as an installed squared) by the same command: the second takes
 # every compile from the cache and its program runs; a header changed is
