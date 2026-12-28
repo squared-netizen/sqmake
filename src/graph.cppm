@@ -28,6 +28,10 @@ struct Target {
     Command command;
     std::string depfile;      // written by the command (-MMD -MF): more inputs
     std::string description;  // what the progress line says: "cxx src/a.cpp"
+    /// An action's group (action{group=}): where a tool lists it (sqIDE's
+    /// Home card, its Commands sheet's heading, sqmake's own list of
+    /// actions). Empty: "other".
+    std::string group;
     /// An action (install, run): a name, not a file. Its command runs each
     /// time a goal needs it, attached to the terminal, after the rest of the
     /// plan has finished; it is never up to date and leaves no state.
@@ -117,8 +121,22 @@ private:
     /// For an unknown goal: the actions there are, or that there are none.
     std::string actions_said() const {
         const auto names = actions();
-        std::string verbs_here, others;
-        for (const std::string& n : names) (is_verb(n) ? verbs_here : others) += ((is_verb(n) ? verbs_here : others).empty() ? "" : ", ") + n;
+        std::string verbs_here;
+        for (const std::string& n : names)
+            if (is_verb(n)) verbs_here += (verbs_here.empty() ? "" : ", ") + n;
+        // The actions by group (action{group=}), each group's in name order.
+        std::map<std::string, std::string> grouped;
+        for (const std::string& n : names) {
+            if (is_verb(n)) continue;
+            const Target& t = targets_[by_output_.at(n)];
+            std::string& list = grouped[t.group.empty() ? std::string("other") : t.group];
+            list += (list.empty() ? "" : ", ") + n;
+        }
+        // One group alone, "other" (no action names one): the names alone.
+        std::string others;
+        if (grouped.size() == 1 && grouped.begin()->first == "other") others = grouped.begin()->second;
+        else
+            for (const auto& [group, list] : grouped) others += (others.empty() ? "" : "; ") + group + ": " + list;
         std::string said = "a goal is a file the build makes";
         if (!verbs_here.empty()) said += ", a verb (" + verbs_here + ")";
         if (!others.empty()) said += ", or an action: " + others;
