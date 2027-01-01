@@ -166,6 +166,12 @@ fresh && ln -s at linked
 grep -q 'sqmake: 4 kept: ' out.txt || die "through a link: $(cat out.txt)"
 ok "a folder reached through a link: the same"
 
+# Sources outside the build file's folder, as squared's own build has them.
+fresh && mkdir -p at/build_here && sed 's|src/|../src/|' at/build.lua > at/build_here/build.lua
+(cd at/build_here && "$sqmake" --debug && sed -i 's/int z;/int z, y;/' ../src/a.cppm && "$sqmake" --debug) > out.txt 2>&1
+grep -q 'sqmake: 4 kept: ' out.txt || die "sources outside: $(cat out.txt)"
+ok "sources outside the build's folder: the same"
+
 # An object that is not what its source makes: said, and made again.
 fresh
 (cd at && sed -i 's/int z;/int z, y;/' src/a.cppm && "$sqmake" --debug > /dev/null 2>&1 && printf 'x' >> build/debug/obj/src/nothing.cpp.o)

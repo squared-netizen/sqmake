@@ -107,10 +107,10 @@ int main() {
     std::ofstream(file) << "sqmake used 1\nsrc/a.cppm\t3-\n";
     check(!read_used(file), "not whole: not known");
     std::ofstream(file) << R"({"required_ranges":[{"file":"/w/src/a.cppm","range":[{"from":{"line":3,"column":1},"to":{"line":5,"column":2}}]},{"file":"/usr/x.h","range":[]}]})";
-    const auto hints = read_hints(file, {"/v", "/w"});
-    check(hints && hints->size() == 2 && hints->at("src/a.cppm") == std::vector<LineRange>{{3, 5}} && hints->contains("/usr/x.h"), "clang's file read");
+    const auto hints = read_hints(file);
+    check(hints && hints->size() == 2 && hints->at("/w/src/a.cppm") == std::vector<LineRange>{{3, 5}} && hints->contains("/usr/x.h"), "clang's file read");
     std::ofstream(file) << "{\"required_ranges\": [{\"file\": 3}]}";
-    check(!read_hints(file, {"/w"}), "a file that is not clang's: not known");
+    check(!read_hints(file), "a file that is not clang's: not known");
     std::filesystem::remove(file);
 
     if (failures == 0) std::println("ok   used");
