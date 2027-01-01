@@ -251,7 +251,7 @@ mkdir -p far/src && printf 'export module low;\n' > far/src/low.cppm
 for i in $(seq 25); do printf 'import low;\n' > far/src/f$i.cpp; done
 printf 'lib("far", map(glob("src/*.cpp*"), rules.module))\n' > far/build.lua
 printf '2 src/low.cppm\n' > before.txt
-"$sqmake" -C far reach --than before.txt | grep -qx 'src/low.cppm reaches 25 files now, 2 before: a change to it can compile them all again' || die "reach --than, more"
+env -u GITHUB_ACTIONS "$sqmake" -C far reach --than before.txt | grep -qx 'src/low.cppm reaches 25 files now, 2 before: a change to it can compile them all again' || die "reach --than, more"
 GITHUB_ACTIONS=true GITHUB_WORKSPACE=$PWD "$sqmake" -C far reach --than before.txt | grep -q '^::warning file=far/src/low.cppm,title=' || die "reach --than, a warning"
 ok "reach: how many files see each interface, and which see many more"
 
