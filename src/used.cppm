@@ -616,10 +616,10 @@ inline std::vector<std::filesystem::path> names_of_here() {
     return out;
 }
 
-/// clang's own file (-dump-minimization-hints=) read: files under `here`,
-/// by any of its names, by their path from it, as a build names them.
+/// clang's own file (-dump-minimization-hints=) read: each file by the name
+/// clang gives it, which may be from the root where the build's is not.
 /// nullopt when it is not there, or is not what it should be.
-inline std::optional<Used> read_hints(const std::string& path, const std::vector<std::filesystem::path>& here) {
+inline std::optional<Used> read_hints(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
     const std::string text((std::istreambuf_iterator<char>(in)), {});
@@ -642,14 +642,7 @@ inline std::optional<Used> read_hints(const std::string& path, const std::vector
         const auto* said = name ? name->string_if() : nullptr;
         const auto* each = ranges ? ranges->array_if() : nullptr;
         if (said == nullptr || each == nullptr) return std::nullopt;
-        std::filesystem::path p = std::filesystem::path(*said).lexically_normal();
-        if (p.is_absolute())
-            for (const auto& cwd : here)
-                if (const auto rel = p.lexically_relative(cwd); !rel.empty() && *rel.begin() != "..") {
-                    p = rel;
-                    break;
-                }
-        std::vector<LineRange>& out = used[p.string()];
+        std::vector<LineRange>& out = used[std::filesystem::path(*said).lexically_normal().string()];
         for (const auto& r : *each) {
             const auto from = line(r.find("from")), to = line(r.find("to"));
             if (!from || !to) return std::nullopt;

@@ -185,10 +185,14 @@ int main(int argc, char** argv) {
         if (!in) return fail("cannot read " + than);
         const std::string before((std::istreambuf_iterator<char>(in)), {});
         const auto more = sqmake::grew(sqmake::read_reach(before), now);
-        const bool actions = std::getenv("GITHUB_ACTIONS") != nullptr;
-        for (const auto& g : more)
-            std::println("{}{} reaches {} files now, {} before: a change to it can compile them all again",
-                         actions ? "::warning file=" + g.source + "::" : std::string(), g.source, g.is, g.was);
+        // GitHub names a file from the repository's folder, not the build's.
+        const char* repository = std::getenv("GITHUB_ACTIONS") != nullptr ? std::getenv("GITHUB_WORKSPACE") : nullptr;
+        for (const auto& g : more) {
+            if (repository != nullptr)
+                std::print("::warning file={},title=An interface reaches further::",
+                           std::filesystem::absolute(g.source, ec).lexically_normal().lexically_relative(repository).string());
+            std::println("{} reaches {} files now, {} before: a change to it can compile them all again", g.source, g.is, g.was);
+        }
         if (more.empty()) std::println("sqmake: no interface reaches many more files");
         return 0;
     }
@@ -236,7 +240,14 @@ int main(int argc, char** argv) {
         std::println("sqmake: {} kept compiled again: {}", checked, wrong == 0 ? std::string("all the same") : std::format("{} not the same", wrong));
         if (wrong > 0) return 1;
     }
-    if (const std::size_t gone = sqmake::prune_cache(sqmake::cache_dir(), sqmake::cache_limit()); gone > 0)
-        std::println("sqmake: the cache pruned: {} entries used longest ago removed", gone);
+    const std::uintmax_t limit = sqmake::cache_limit();
+    if (const sqmake::Pruned gone = sqmake::prune_cache(sqmake::cache_dir(), limit); gone.entries > 0) {
+        std::println("sqmake: the cache pruned: {} entries used longest ago removed", gone.entries);
+        constexpr std::uintmax_t mb = 1024 * 1024;
+        if (gone.wanted > 0 && limit > 0)
+            std::println("sqmake: {} of them were used today: {} MB does not hold what is built here (it came to {} MB).\n"
+                         "        SQMAKE_CACHE_SIZE={} in the environment would", gone.wanted, limit / mb, gone.held / mb,
+                         std::bit_ceil(gone.held * 5 / 4 / mb));
+    }
     return 0;
 }

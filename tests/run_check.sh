@@ -247,6 +247,12 @@ ok "modules: built in order, BMIs per fingerprint, std once; a partition's chang
 [ "$("$sqmake" -C mods reach | tr '\n' ',')" = "3 src/words.cppm,2 src/greet.cppm," ] || die "reach: $("$sqmake" -C mods reach)"
 printf '3 src/words.cppm\n' > before.txt
 "$sqmake" -C mods reach --than before.txt | grep -q 'no interface reaches many more files' || die "reach --than"
+mkdir -p far/src && printf 'export module low;\n' > far/src/low.cppm
+for i in $(seq 25); do printf 'import low;\n' > far/src/f$i.cpp; done
+printf 'lib("far", map(glob("src/*.cpp*"), rules.module))\n' > far/build.lua
+printf '2 src/low.cppm\n' > before.txt
+env -u GITHUB_ACTIONS "$sqmake" -C far reach --than before.txt | grep -qx 'src/low.cppm reaches 25 files now, 2 before: a change to it can compile them all again' || die "reach --than, more"
+GITHUB_ACTIONS=true GITHUB_WORKSPACE=$PWD "$sqmake" -C far reach --than before.txt | grep -q '^::warning file=far/src/low.cppm,title=' || die "reach --than, a warning"
 ok "reach: how many files see each interface, and which see many more"
 
 # What each file used (spec §5.5), of a debug build by a clang that says it:
@@ -615,6 +621,12 @@ printf 'inline const char* greeting() { return "cached hello"; }\n' > cc/shared/
 rm -rf cc/two/build
 (cd cc/two && SQMAKE_CACHE=$PWD/../cache "$sqmake" > out.txt 2>&1) && ! grep -q '(cached)' cc/two/out.txt ||
     die "a pruned cache still gave compiles: $(cat cc/two/out.txt)"
+printf '%0*d' 3000000 0 > cc/two/data.txt
+printf 'extern const char data[] = {\n#embed "data.txt"\n};\n' > cc/two/data.cpp
+printf 'toolchain.cxxflags = {"-std=c++23", "-Wno-c23-extensions"}\nlib("data", map({"data.cpp"}, rules.cxx))\ndefault("build/libdata.a")\n' > cc/two/data.lua
+(cd cc/two && SQMAKE_CACHE=$PWD/../cache SQMAKE_CACHE_SIZE=1 "$sqmake" -f data.lua > out.txt 2>&1) &&
+    grep -q 'used today: 1 MB does not hold what is built here' cc/two/out.txt && grep -q 'SQMAKE_CACHE_SIZE=4 ' cc/two/out.txt ||
+    die "a limit too low is not said: $(cat cc/two/out.txt)"
 ok "the shared cache: a second workspace compiles nothing; a changed header is compiled, not taken; pruned to its size"
 
 # sqmake std: import std for a hand build, made once for $CXX and the flags
