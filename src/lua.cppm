@@ -13,9 +13,11 @@
 //
 // The API:
 //
-//   target{out=..., ins={...}, cmd={...}, depfile=..., desc=...}
+//   target{out=..., ins={...}, cmd={...}, depfile=..., desc=..., exact=...}
 //                         one target; out a name or a list; ins and cmd
-//                         flattened (a list may hold lists)
+//                         flattened (a list may hold lists); exact = true:
+//                         its outs are all it makes, so when they come out
+//                         the same, what is made from them stands
 //   glob(pattern)         files matching it, sorted: * and ? within a
 //                         name, ** across folders
 //   default(name, ...)    what `sqmake` builds when given no goal
@@ -117,13 +119,13 @@ end
 -- flags: the source's own (a library's include folders and defines).
 function rules.cxx(src, flags, opts)
   local obj = object_of(src)
-  target{out = obj, ins = {src, (opts or {}).after or {}}, depfile = obj .. ".d", desc = "cxx " .. src,
+  target{out = obj, exact = true, ins = {src, (opts or {}).after or {}}, depfile = obj .. ".d", desc = "cxx " .. src,
          cmd = {toolchain.cxx, toolchain.cxxflags, flags or {}, "-MMD", "-MF", obj .. ".d", "-c", src, "-o", obj}}
   return obj
 end
 function rules.cc(src, flags, opts)
   local obj = object_of(src)
-  target{out = obj, ins = {src, (opts or {}).after or {}}, depfile = obj .. ".d", desc = "cc " .. src,
+  target{out = obj, exact = true, ins = {src, (opts or {}).after or {}}, depfile = obj .. ".d", desc = "cc " .. src,
          cmd = {toolchain.cc, toolchain.cflags, flags or {}, "-MMD", "-MF", obj .. ".d", "-c", src, "-o", obj}}
   return obj
 end
@@ -158,7 +160,7 @@ end
 -- A static library of objects.
 function lib(name, objs)
   local out = toolchain.build .. "/lib" .. name .. ".a"
-  target{out = out, ins = objs, desc = "ar lib" .. name .. ".a", cmd = {toolchain.ar or default_ar(), "rcs", out, objs}}
+  target{out = out, exact = true, ins = objs, desc = "ar lib" .. name .. ".a", cmd = {toolchain.ar or default_ar(), "rcs", out, objs}}
   return out
 end
 -- A program linked from objects (and libraries); built by default. A
@@ -168,7 +170,7 @@ function exe(name, objs)
   if type(name) == "table" then return linked(name, "exe") end
   local out = toolchain.build .. "/" .. name
   if std_used() then objs = {objs, toolchain.build .. "/obj/std.o"} end
-  target{out = out, ins = objs, desc = "link " .. name, cmd = {toolchain.cxx, objs, toolchain.ldflags, "-o", out}}
+  target{out = out, exact = true, ins = objs, desc = "link " .. name, cmd = {toolchain.cxx, objs, toolchain.ldflags, "-o", out}}
   default(out)
   return out
 end
@@ -250,7 +252,7 @@ function linked(t, kind)
   else
     out = out or (toolchain.build .. "/" .. t.name)
   end
-  target{out = out, ins = {objs, darchives}, desc = "link " .. (kind == "shlib" and "lib" .. t.name .. ".so" or t.name),
+  target{out = out, exact = true, ins = {objs, darchives}, desc = "link " .. (kind == "shlib" and "lib" .. t.name .. ".so" or t.name),
          cmd = {toolchain.cxx, shape, objs, darchives, dlink, t.link or {}, toolchain.ldflags, "-o", out}}
   if t.default ~= false then default(out) end
   return out
@@ -326,7 +328,7 @@ function apk(t)
   local inside, staged = {}, {}
   for _, f in ipairs(t.files or {}) do
     local at = dir .. "/" .. f[1]
-    target{out = at, ins = {f[2]}, desc = "stage " .. f[1], cmd = {"cp", f[2], at}}
+    target{out = at, exact = true, ins = {f[2]}, desc = "stage " .. f[1], cmd = {"cp", f[2], at}}
     inside[#inside + 1] = f[1]
     staged[#staged + 1] = at
   end
@@ -340,8 +342,8 @@ function apk(t)
   if t.debuggable then link = {link, "--debuggable"} end
   local cmds = {link}
   if #inside > 0 then cmds[#cmds + 1] = {apkpack, "add", unsigned, "-C", dir, inside} end
-  target{out = unsigned, ins = ins, desc = "apkpack link " .. t.name, cmds = cmds}
-  target{out = out, ins = {unsigned, key}, desc = "apkpack sign " .. t.name .. ".apk",
+  target{out = unsigned, exact = true, ins = ins, desc = "apkpack link " .. t.name, cmds = cmds}
+  target{out = out, exact = true, ins = {unsigned, key}, desc = "apkpack sign " .. t.name .. ".apk",
          cmds = {{apkpack, "sign", key, unsigned, out}, {apkpack, "verify", out}}}
   default(out)
   return out
@@ -355,7 +357,7 @@ export namespace sqmake {
 /// sqmake's version: `sqmake --version`, the call protocol's, and what a
 /// build file reads as `mode.sqmake` (squared's build/version.lua stamps it
 /// into the app: docs/plans/versions.md in squared's repository).
-inline constexpr std::string_view tool_version = "0.14.1";
+inline constexpr std::string_view tool_version = "0.15.0";
 
 /// A toolchain description (build/toolchain.lua), values only; defined below.
 std::expected<ToolchainDescription, std::string> read_toolchain_description(const std::filesystem::path& file);
@@ -483,6 +485,9 @@ public:
         lua_settop(L, env - 1);
         if (!error_.empty()) return std::unexpected(error_);
         if (fingerprint_.empty()) fingerprint_ = compute_fingerprint(cxx, cxxflags);
+        // clang 23 says what a compile used (sqmake.used): asked of a debug
+        // build, whose objects hold no other module's code but what they say.
+        says_used_ = debug_ && compiler_ >= 23;
         if (!units_.empty())
             if (auto r = finish_modules(cxx, cxxflags, std_cppm); !r) return r;
         return {};
@@ -533,7 +538,9 @@ private:
         if (lua_isstring(L, -1)) t.group = lua_tostring(L, -1);
         lua_getfield(L, 1, "action");
         t.action = lua_toboolean(L, -1) != 0;
-        lua_pop(L, 1);
+        lua_getfield(L, 1, "exact");
+        t.exact = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 2);
         // call: a Lua function the action runs (verb{call=}), kept until the
         // context goes.
         lua_getfield(L, 1, "call");
@@ -903,6 +910,7 @@ private:
             if (!description) return luaL_error(L, "%s", description.error().c_str());
             auto t = resolve_toolchain(*description);
             if (!t) return luaL_error(L, "toolchain (%s): %s", file.c_str(), t.error().c_str());
+            self(L).compiler_ = clang_major("clang version " + t->clang_version);
             // The build folder as the build file names it (relative: every
             // command runs in the build file's folder), so the commands are
             // the same in every workspace, and the shared cache's (§6.3).
@@ -960,14 +968,25 @@ private:
 
     /// A toolchain's fingerprint when none is given: the compiler's
     /// version line and every flag, hashed (spec §4.2).
-    static std::string compute_fingerprint(const std::vector<std::string>& cxx, const std::vector<std::string>& flags) {
+    std::string compute_fingerprint(const std::vector<std::string>& cxx, const std::vector<std::string>& flags) {
         if (cxx.empty()) return "none";
         std::vector<std::string> version = cxx;
         version.push_back("--version");
         const Ran r = run_command(version);
+        compiler_ = clang_major(r.output);
         Target t{{"fingerprint"}, {}, Command{cxx}, {}, {}};
         for (const std::string& f : flags) t.command.argv.push_back(f);
         return std::format("{:016x}", command_hash(t, r.output.substr(0, r.output.find('\n'))));
+    }
+
+    /// 23 from "clang version 23.1.8 ..."; 0 for another compiler.
+    static int clang_major(std::string_view said) {
+        constexpr std::string_view before = "clang version ";
+        const std::size_t at = said.find(before);
+        int major = 0;
+        if (at != std::string_view::npos && !said.starts_with("Apple"))
+            std::from_chars(said.data() + at + before.size(), said.data() + said.size(), major);
+        return major;
     }
 
     /// The module units' targets, now that every unit is known.
@@ -994,11 +1013,16 @@ private:
             std::vector<std::string> argv = base();
             argv.insert(argv.end(), {"-Wno-reserved-module-identifier", "-Xclang", "-fmodules-embed-all-files", "-MMD",
                                      "-MF", obj + ".d", "-c", std_cppm, "-fmodule-output=" + pcm, "-o", obj});
-            if (auto r = graph_.add(Target{{obj, pcm}, {std_cppm}, Command{argv}, obj + ".d", "module std"}); !r) return std::unexpected(r.error());
+            Target t{.outputs = {obj, pcm}, .inputs = {std_cppm}, .command = {argv}, .depfile = obj + ".d", .description = "module std"};
+            t.exact = true;
+            t.source = std_cppm, t.module = "std", t.bmi = pcm;
+            if (auto r = graph_.add(std::move(t)); !r) return std::unexpected(r.error());
             provider["std"] = pcm;
         }
         for (const Unit& u : units_) {
             Target t;
+            t.exact = true;
+            t.source = u.src;
             t.outputs = {u.obj};
             t.inputs = {u.src};
             t.inputs.insert(t.inputs.end(), u.after.begin(), u.after.end());
@@ -1016,9 +1040,11 @@ private:
                 // (§6.3) into another folder needs none of the first's files.
                 const std::string pcm = provider[*u.scanned.provides];
                 t.outputs.push_back(pcm);
+                t.module = *u.scanned.provides, t.bmi = pcm;
                 t.command.argv.insert(t.command.argv.end(),
                                       {"-Xclang", "-fmodules-embed-all-files", "-fmodule-output=" + pcm});
             }
+            if (!u.scanned.provides && !u.scanned.imports.empty() && says_used_) t.used = u.obj + ".used";
             t.command.argv.insert(t.command.argv.end(), {"-o", u.obj});
             t.description = (u.scanned.provides ? "module " + *u.scanned.provides + " " : "cxx ") + u.src;
             if (auto r = graph_.add(std::move(t)); !r) return std::unexpected(r.error());
@@ -1028,6 +1054,8 @@ private:
 
     std::vector<Unit> units_;
     bool std_used_ = false;
+    int compiler_ = 0;        // clang's major version, when it is known
+    bool says_used_ = false;  // compiles say what they used of their modules
     std::string fingerprint_;
     std::unique_ptr<sq::lua::Sandbox> sandbox_;
     lua_State* L_ = nullptr;

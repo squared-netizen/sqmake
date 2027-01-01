@@ -2,7 +2,8 @@
 //
 // sqmake: the squared SDK's build system (docs/spec.md).
 //
-//   sqmake [-C DIR] [-f FILE] [-j N] [--debug] [--explain] [GOAL...]
+//   sqmake [-C DIR] [-f FILE] [-j N] [--debug] [--explain] [--verbose]
+//          [--check-kept] [GOAL...]
 //                      build.lua (or FILE) in DIR read, and the goals (or
 //                      its defaults) built: what is out of date, N at once
 //                      (every core by default). A goal is a file, a verb
@@ -10,9 +11,21 @@
 //                      build file's) or an action. --debug: the debug build
 //                      (mode.debug; in build/debug unless .sqmake.lua says
 //                      separate_debug = false). --explain prints each
-//                      command that would run and why, and runs nothing.
+//                      command that would run and why, what is left alone
+//                      over a change and why, and runs nothing. --verbose:
+//                      a line for each command, and a failed one's command.
+//                      In a terminal the build is otherwise one line that is
+//                      written over, warnings and errors in full above it;
+//                      to a file or another program it is always the lines.
+//                      --check-kept: after the build, what was left alone
+//                      over a change compiled again and compared.
 //   sqmake clean [-C DIR] [-f FILE] [--debug]
 //                      every output build.lua names removed, and the state
+//   sqmake reach [-C DIR] [-f FILE] [--debug] [--than FILE]
+//                      each interface and how many files see it: "109
+//                      src/a.cppm", the most first. --than FILE: those that
+//                      reach many more than FILE, an earlier `reach`, says
+//                      (GitHub's warnings in its Actions); never a failure
 //   sqmake toolchain [FILE]
 //                      the SDK's toolchain (FILE: squared/build/toolchain.lua)
 //                      found here: each part, where and why, the fingerprint
@@ -25,8 +38,11 @@
 
 import std;
 import sqmake.cache;
+import sqmake.files;
 import sqmake.graph;
 import sqmake.state;
+import sqmake.progress;
+import sqmake.reach;
 import sqmake.run;
 import sqmake.lua;
 import sqmake.call;
@@ -38,9 +54,11 @@ namespace {
 constexpr std::string_view version = sqmake::tool_version;
 
 int usage(std::FILE* out = stderr, int status = 2) {
-    std::println(out, "usage: sqmake [-C DIR] [-f FILE] [-j N] [--debug] [--explain] [GOAL...]\n"
+    std::println(out, "usage: sqmake [-C DIR] [-f FILE] [-j N] [--debug] [--explain] [--verbose]\n"
+                      "              [--check-kept] [GOAL...]\n"
                       "       sqmake clean [-C DIR] [-f FILE] [--debug]\n"
                       "GOAL: a file the build makes, a verb (build, run, install, test) or an action\n"
+                      "       sqmake reach [-C DIR] [-f FILE] [--debug] [--than FILE]\n"
                       "       sqmake toolchain [FILE]\n"
                       "       sqmake std [--compile | --link] [FLAGS...]   import std for a hand build\n"
                       "       sqmake call < REQUEST.json\n"
@@ -121,9 +139,9 @@ int main(int argc, char** argv) {
         std::print("{}", sqmake::call_text(request, status));
         return status;
     }
-    std::string dir, file = "build.lua";
+    std::string dir, file = "build.lua", than;
     std::size_t jobs = std::max(1U, std::thread::hardware_concurrency());
-    bool explain = false, clean = false, debug = false;
+    bool explain = false, clean = false, debug = false, verbose = false, check_kept = false, reach = false;
     std::vector<std::string> goals;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view a = args[i];
@@ -137,11 +155,16 @@ int main(int argc, char** argv) {
             if (std::from_chars(a.data() + 2, a.data() + a.size(), jobs).ec != std::errc() || jobs == 0) return fail("-j: a number, 1 or more");
         } else if (a == "--explain") explain = true;
         else if (a == "--debug") debug = true;
+        else if (a == "--verbose") verbose = true;
+        else if (a == "--check-kept") check_kept = true;
         else if (a == "clean" && goals.empty() && !clean) clean = true;
+        else if (a == "reach" && goals.empty() && !clean) reach = true;
+        else if (a == "--than" && has_value && reach) than = args[++i];
         else if (a.starts_with("-")) return usage();
         else goals.emplace_back(a);
     }
     std::error_code ec;
+    if (!than.empty()) than = std::filesystem::absolute(than, ec).string();  // as it was typed: before -C
     if (!dir.empty()) {
         std::filesystem::current_path(dir, ec);
         if (ec) return fail("cannot enter " + dir);
@@ -152,14 +175,33 @@ int main(int argc, char** argv) {
     sqmake::Graph& graph = (*ctx)->graph();
     const std::filesystem::path state_file = std::filesystem::path((*ctx)->build_dir()) / ".sqmake" / "state";
 
+    if (reach) {
+        const auto now = sqmake::reaches(graph);
+        if (than.empty()) {
+            std::print("{}", sqmake::reach_text(now));
+            return 0;
+        }
+        std::ifstream in(than, std::ios::binary);
+        if (!in) return fail("cannot read " + than);
+        const std::string before((std::istreambuf_iterator<char>(in)), {});
+        const auto more = sqmake::grew(sqmake::read_reach(before), now);
+        const bool actions = std::getenv("GITHUB_ACTIONS") != nullptr;
+        for (const auto& g : more)
+            std::println("{}{} reaches {} files now, {} before: a change to it can compile them all again",
+                         actions ? "::warning file=" + g.source + "::" : std::string(), g.source, g.is, g.was);
+        if (more.empty()) std::println("sqmake: no interface reaches many more files");
+        return 0;
+    }
     if (clean) {
         std::size_t removed = 0;
         for (const sqmake::Target& t : graph.targets()) {
             if (t.alias() || t.action) continue;  // an action's name is no file
             for (const std::string& o : t.outputs) removed += std::filesystem::remove(o, ec) ? 1 : 0;
             if (!t.depfile.empty()) std::filesystem::remove(t.depfile, ec);
+            if (!t.used.empty()) std::filesystem::remove(t.used, ec);
         }
         std::filesystem::remove(state_file, ec);
+        std::filesystem::remove_all(state_file.parent_path() / "seen", ec);
         std::println("sqmake: {} file(s) removed", removed);
         return 0;
     }
@@ -168,13 +210,32 @@ int main(int argc, char** argv) {
     auto plan = graph.plan(goals);
     if (!plan) return fail(plan.error());
     sqmake::write_compile_commands(graph, (*ctx)->build_dir());
-    sqmake::State state = sqmake::State::load(state_file);
-    sqmake::Runner runner(graph, state, {.jobs = jobs, .explain = explain, .extra_hash = (*ctx)->fingerprint(), .cache = sqmake::cache_dir()});
+    const auto began = std::chrono::steady_clock::now();
+    const bool one_line = !verbose && !explain && sqmake::Progress::can_be_one_line(stdout);
+    sqmake::Files files;
+    sqmake::State state = sqmake::State::load(state_file, files);
+    sqmake::Runner runner(graph, state, files,
+                          {.jobs = jobs, .explain = explain, .one_line = one_line, .extra_hash = (*ctx)->fingerprint(), .cache = sqmake::cache_dir()});
     auto result = runner.run(*plan);
     if (!result) return fail(result.error());
     if (result->failed) return 1;
-    if (!explain && result->ran == 0) std::println("sqmake: up to date");
-    if (result->cached > 0) std::println("sqmake: {} of {} from the cache", result->cached, result->ran);
+    if (one_line && result->ran > 0) {
+        // What the line came to: 12 built, 97 kept, 3 cached, 27 s.
+        std::string said = std::format("sqmake: {} built", result->ran - result->cached);
+        if (result->kept > 0) said += std::format(", {} kept", result->kept);
+        if (result->cached > 0) said += std::format(", {} cached", result->cached);
+        std::println("{}, {} s", said, std::chrono::round<std::chrono::seconds>(std::chrono::steady_clock::now() - began).count());
+    } else {
+        if (!explain && result->ran == 0) std::println("sqmake: up to date");
+        if (result->kept > 0) std::println("sqmake: {} kept: what changed is nothing they use", result->kept);
+        if (result->cached > 0) std::println("sqmake: {} of {} from the cache", result->cached, result->ran);
+    }
+    if (check_kept && !explain) {
+        std::size_t checked = 0;
+        const std::size_t wrong = runner.check_kept(*plan, checked);
+        std::println("sqmake: {} kept compiled again: {}", checked, wrong == 0 ? std::string("all the same") : std::format("{} not the same", wrong));
+        if (wrong > 0) return 1;
+    }
     if (const std::size_t gone = sqmake::prune_cache(sqmake::cache_dir(), sqmake::cache_limit()); gone > 0)
         std::println("sqmake: the cache pruned: {} entries used longest ago removed", gone);
     return 0;

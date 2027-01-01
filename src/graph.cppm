@@ -40,6 +40,15 @@ struct Target {
     /// file's Lua function: verb{call=}); its exit status.
     std::function<int()> call;
 
+    /// Its outputs are all it makes: when they come out the same, what is
+    /// made from them stands. Otherwise (a stamp file, a step with more to
+    /// it than its outputs say) what follows runs after it each time.
+    bool exact = false;
+    /// A compile of C++ that is or imports a module: its source, the module
+    /// it provides and its BMI (empty: none), and where what it used of the
+    /// modules it imports is written (empty: it is not asked; §5.5).
+    std::string source, module, bmi, used;
+
     /// A target with no command and no call: building it builds its inputs.
     bool alias() const { return command.argv.empty() && !call; }
 };
@@ -162,6 +171,7 @@ inline std::uint64_t command_hash(const Target& t, std::string_view extra = {}) 
         for (const std::string& a : next) mix(a);
     }
     mix(t.depfile);
+    if (!t.used.empty()) mix(t.used);
     mix(extra);
     return h;
 }

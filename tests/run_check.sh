@@ -28,6 +28,7 @@ set -euo pipefail
 export SQMAKE_CACHE=off
 
 sqmake=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r -f "$work"' EXIT
 cd "$work"
@@ -108,14 +109,12 @@ ok "the archiver: llvm-ar when there is no ar on PATH (sqterm), \$AR over both"
 grep -q 'up to date' out.txt && [ "$(ran out.txt)" = 0 ] || die "a second build ran something: $(cat out.txt)"
 ok "no change: up to date"
 
-sleep 1
 printf 'inline int shared() { return 41; }\n' > include/shared.h
 "$sqmake" > out.txt
 [ "$(ran out.txt)" = 2 ] && grep -q 'cxx src/main.cpp' out.txt || die "a header change ran: $(cat out.txt)"
 [ "$(build/hello)" = 43 ] || die "after the header change the program says $(build/hello)"
 ok "a header: its one includer and the link"
 
-sleep 1
 printf 'int two() { return 3; }\n' > src/two.cpp
 "$sqmake" > out.txt
 [ "$(ran out.txt)" = 2 ] && grep -q 'cxx src/two.cpp' out.txt || die "a source change ran: $(cat out.txt)"
@@ -126,13 +125,45 @@ sed -i 's/-O1/-O2/' build.lua
 [ "$(ran out.txt)" = 4 ] || die "a flag change ran $(ran out.txt), not 4: $(cat out.txt)"
 ok "a flag: every object (their commands changed)"
 
-touch src/alone.cpp
-sleep 1
-touch src/alone.cpp
+# By contents, not times: a file saved again as it was, or written back to
+# it, is no change; an object that comes out the same is not linked again.
+touch src/alone.cpp include/shared.h build.lua
+"$sqmake" > out.txt
+grep -q 'up to date' out.txt && [ "$(ran out.txt)" = 0 ] || die "files touched and not changed ran: $(cat out.txt)"
+printf '// a comment\nint alone() { return 1; }\n' > src/alone.cpp
+"$sqmake" > out.txt
+[ "$(ran out.txt)" = 1 ] && grep -q 'cxx src/alone.cpp' out.txt || die "a comment ran more than its compile: $(cat out.txt)"
+# The same size, at the same time as before: still a change.
+when=$(stat -c %y src/alone.cpp)
+printf '// a comment\nint alone() { return 2; }\n' > src/alone.cpp
+"$sqmake" > out.txt
+[ "$(ran out.txt)" = 2 ] || die "a change of no size ran $(ran out.txt), not 2: $(cat out.txt)"
+ok "contents, not times: touched is not changed; an object that is the same is not linked again"
+
+# What a step makes that may do more than its outputs say (a stamp): what
+# follows it runs each time it does, unless it says exact = true.
+mkdir -p stamp
+cat > stamp/build.lua <<'L'
+for _, exact in ipairs({false, true}) do
+  local n = tostring(exact)
+  target{out = n .. ".stamp", exact = exact, ins = {"in.txt"}, cmd = {"sh", "-c", "echo done > " .. n .. ".stamp"}}
+  target{out = n .. ".out", ins = {n .. ".stamp"}, cmd = {"cp", n .. ".stamp", n .. ".out"}}
+  default(n .. ".out")
+end
+L
+echo one > stamp/in.txt
+"$sqmake" -C stamp > out.txt && [ "$(ran out.txt)" = 4 ] || die "the stamps: $(cat out.txt)"
+echo two > stamp/in.txt
+"$sqmake" -C stamp > out.txt && [ "$(ran out.txt)" = 3 ] && grep -q 'false.out' out.txt && ! grep -q 'true.out' out.txt ||
+    die "a stamp made again: $(cat out.txt)"
+"$sqmake" -C stamp | grep -q 'up to date' || die "the stamps again"
+ok "a stamp made again runs what follows; one that is exact does not when it is the same"
+
+printf 'int alone() { return 3; }\n' > src/alone.cpp
 "$sqmake" --explain > out.txt
-grep -q 'because src/alone.cpp is newer' out.txt && grep -q -- '-c src/alone.cpp' out.txt || die "--explain: $(cat out.txt)"
+grep -q 'because src/alone.cpp changed' out.txt && grep -q -- '-c src/alone.cpp' out.txt || die "--explain: $(cat out.txt)"
 "$sqmake" --explain > /dev/null
-grep -q 'because src/alone.cpp is newer' <("$sqmake" --explain) || die "--explain ran the command"
+grep -q 'because src/alone.cpp changed' <("$sqmake" --explain) || die "--explain ran the command"
 ok "--explain: the command and why; nothing run"
 "$sqmake" -j 4 > /dev/null
 
@@ -208,11 +239,42 @@ case $order in
   *) die "the modules' order: $order" ;;
 esac
 ls mods/build/modules/*/std.pcm mods/build/modules/*/greet.pcm mods/build/modules/*/greet-words.pcm > /dev/null || die "the BMIs are not in build/modules/<fingerprint>/"
-sleep 1
-touch mods/src/words.cppm
+sed -i 's/"hello"/"hello" " there"/' mods/src/words.cppm
 "$sqmake" -C mods > out.txt
 grep -q 'module greet:words' out.txt && grep -q 'module greet ' out.txt && ! grep -q 'module std' out.txt || die "a partition's change rebuilt: $(cat out.txt)"
 ok "modules: built in order, BMIs per fingerprint, std once; a partition's change rebuilds its importers"
+
+[ "$("$sqmake" -C mods reach | tr '\n' ',')" = "3 src/words.cppm,2 src/greet.cppm," ] || die "reach: $("$sqmake" -C mods reach)"
+printf '3 src/words.cppm\n' > before.txt
+"$sqmake" -C mods reach --than before.txt | grep -q 'no interface reaches many more files' || die "reach --than"
+ok "reach: how many files see each interface, and which see many more"
+
+# What each file used (spec §5.5), of a debug build by a clang that says it:
+# tests/used_check.sh, edit by edit.
+if "$CXX" --version | grep -qE 'clang version (2[3-9]|[3-9][0-9])'; then
+    mkdir -p used && (cd used && bash "$here/used_check.sh" "$sqmake") || die "used_check"
+fi
+
+# One line of progress in a terminal (util-linux's script makes one), plain
+# lines everywhere else and with --verbose.
+if command -v script > /dev/null; then
+    mkdir -p line/src && printf 'int main() { int unused; }\n' > line/src/a_long_name_for_a_file_that_would_wrap_a_phone.cpp
+    printf 'toolchain.cxxflags = {"-Wall"}\nexe("a", map(glob("src/*.cpp"), rules.cxx))\n' > line/build.lua
+    tty() { (cd line && TERM=xterm script -qec "stty cols 40; $sqmake $1" /dev/null < /dev/null | tr -d '\r' > out.txt 2>&1) || true; }
+    "$sqmake" -C line clean > /dev/null; tty ""
+    ! grep -q '^\[1/2\] ' line/out.txt && grep -q 'unused variable' line/out.txt && grep -q 'sqmake: 2 built, ' line/out.txt || die "one line: $(cat -v line/out.txt)"
+    python3 - line/out.txt <<'PY' || die "a progress line is wider than the terminal: $(cat -v line/out.txt)"
+import re, sys
+text = open(sys.argv[1]).read()
+drawn = re.findall(r"\[[#-]+\] [^\x1b]*", text)
+assert drawn and all(len(line) < 40 for line in drawn), drawn
+PY
+    printf 'int main() { return }\n' > line/src/a_long_name_for_a_file_that_would_wrap_a_phone.cpp; tty ""
+    grep -q 'expected expression' line/out.txt && grep -q 'failed (status 1) (--verbose says its command)' line/out.txt || die "one line, an error: $(cat -v line/out.txt)"
+    tty "--verbose"
+    grep -q '^\[1/2\] cxx src' line/out.txt && grep -q 'failed (status 1): .* -c src/a_long' line/out.txt || die "--verbose: $(cat -v line/out.txt)"
+    ok "a terminal: one line no wider than it is, warnings and errors whole; --verbose: every line"
+fi
 
 # sqmake as other tools call it: one JSON request, one JSON response.
 json() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
@@ -235,7 +297,7 @@ echo '{"sq": 1, "command": "plan", "args": {"dir": "acts"}}' | "$sqmake" call > 
 mkdir -p badgroup
 echo 'action{name = "x", group = "two words", cmd = {"true"}}' > badgroup/build.lua
 ! "$sqmake" -C badgroup x 2> err.txt > /dev/null && grep -q "group is one word" err.txt || die "a group of two words: $(cat err.txt)"
-touch mods/src/main.cpp
+echo 'int more;' >> mods/src/main.cpp
 echo '{"sq": 1, "command": "build", "args": {"dir": "mods", "explain": true}}' | "$sqmake" call 2> /dev/null > resp.json
 [ "$(json 'd["ok"], d["result"]["ran"], d["result"]["explained"]' < resp.json)" = "(True, 2, True)" ] || die "call build, explain: $(cat resp.json)"
 echo '{"sq": 1, "command": "build", "args": {"dir": "mods", "jobs": 2}}' | "$sqmake" call 2> err.txt > resp.json || die "call build: $(cat resp.json)"
@@ -330,7 +392,7 @@ cat > conv/bin/apkpack <<'SH'
 #!/bin/sh
 echo "$*" >> "$APKPACK_LOG"
 case $1 in
-  link) shift; while [ $# -gt 0 ]; do [ "$1" = -o ] && { printf 'apk' > "$2"; shift; }; shift; done ;;
+  link) shift; while [ $# -gt 0 ]; do [ "$1" = -o ] && { { printf 'apk'; cat sq_android/assets/*; } > "$2"; shift; }; shift; done ;;
   sign) printf 'signed' > "$4" ;;
 esac
 SH
@@ -367,7 +429,6 @@ grep -q '^link -o build/apk/app/unsigned.apk --manifest sq_android/AndroidManife
     grep -q '^verify build/app.apk$' conv/apkpack.log && [ "$(cat conv/build/app.apk)" = signed ] &&
     cmp -s conv/build/libnative.so conv/build/apk/app/lib/arm64-v8a/libnative.so || die "apk{}: $(cat conv/apkpack.log)"
 (cd conv && APKPACK_LOG=$PWD/apkpack.log "$sqmake" > out.txt 2>&1) && grep -q 'up to date' conv/out.txt || die "conventions: a second build ran: $(cat conv/out.txt)"
-sleep 1
 printf 'hello\nagain\n' > conv/sq_android/assets/hello.txt
 (cd conv && APKPACK_LOG=$PWD/apkpack.log "$sqmake" > out.txt 2>&1)
 grep -q 'apkpack link app' conv/out.txt && grep -q 'apkpack sign app' conv/out.txt && ! grep -q 'link hello' conv/out.txt ||
@@ -543,11 +604,9 @@ done
 [ "$(grep -c '(cached)' cc/two/out.txt)" = 2 ] && grep -q '2 of 3 from the cache' cc/two/out.txt ||
     die "the second workspace compiled what the cache had: $(cat cc/two/out.txt)"
 [ "$(cc/two/build/hello)" = "cached hello" ] || die "a program from cached objects says $(cc/two/build/hello)"
-sleep 1
 printf 'inline const char* greeting() { return "changed"; }\n' > cc/shared/greet.h
 (cd cc/two && SQMAKE_CACHE=$PWD/../cache "$sqmake" > out.txt 2>&1) && ! grep -q 'greet.cpp (cached)' cc/two/out.txt &&
     [ "$(cc/two/build/hello)" = changed ] || die "a changed header was taken from the cache: $(cat cc/two/out.txt)"
-sleep 1
 printf 'inline const char* greeting() { return "cached hello"; }\n' > cc/shared/greet.h
 (cd cc/two && SQMAKE_CACHE=$PWD/../cache "$sqmake" > out.txt 2>&1) && grep -q 'greet.cpp (cached)' cc/two/out.txt &&
     [ "$(cc/two/build/hello)" = "cached hello" ] || die "a header changed back missed the cache: $(cat cc/two/out.txt)"

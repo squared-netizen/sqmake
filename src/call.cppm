@@ -28,6 +28,7 @@ export module sqmake.call;
 import std;
 import sq.data;
 import sqmake.cache;
+import sqmake.files;
 import sqmake.graph;
 import sqmake.state;
 import sqmake.run;
@@ -183,7 +184,7 @@ inline JsonValue describe() {
                                                         {"jobs", arg("integer", "commands at once (default: every core)")},
                                                         {"debug", arg("boolean", "the debug build (mode.debug, build/debug)")},
                                                         {"explain", arg("boolean", "run nothing; say what would run, and why")}})},
-                                   {"result", JsonValue("{ran, cached, up_to_date, explained}")}})},
+                                   {"result", JsonValue("{ran, cached, kept, up_to_date, explained}")}})},
              {"plan", JsonValue(O{{"summary", JsonValue("the targets a build needs, in order, with their commands")},
                                   {"args", JsonValue(O{{"dir", dir}, {"file", file}, {"goals", goals},
                                                        {"debug", arg("boolean", "the debug build")}})},
@@ -261,8 +262,10 @@ inline JsonValue call(const JsonValue& request) {
             if (t.alias() || t.action) continue;  // an action's name is no file
             for (const std::string& o : t.outputs) removed += std::filesystem::remove(o, ec) ? 1 : 0;
             if (!t.depfile.empty()) std::filesystem::remove(t.depfile, ec);
+            if (!t.used.empty()) std::filesystem::remove(t.used, ec);
         }
         std::filesystem::remove(state_file, ec);
+        std::filesystem::remove_all(state_file.parent_path() / "seen", ec);
         return ok(JsonValue(JsonValue::Object{{"removed", JsonValue(removed)}}));
     }
     if (goals.empty()) goals = (*ctx)->defaults();
@@ -299,14 +302,16 @@ inline JsonValue call(const JsonValue& request) {
                                               {"actions", JsonValue(std::move(actions))}}));
     }
     write_compile_commands(graph, (*ctx)->build_dir());
-    State state = State::load(state_file);
-    Runner runner(graph, state, {.jobs = jobs, .explain = explain, .extra_hash = (*ctx)->fingerprint(), .out = stderr, .cache = cache_dir()});
+    Files files;
+    State state = State::load(state_file, files);
+    Runner runner(graph, state, files, {.jobs = jobs, .explain = explain, .extra_hash = (*ctx)->fingerprint(), .out = stderr, .cache = cache_dir()});
     auto result = runner.run(*plan);
     if (!result) return fail("build_failed", result.error());
     if (result->failed) return fail("build_failed", std::format("{} command(s) failed; their output is on stderr", result->failed));
     static_cast<void>(prune_cache(cache_dir(), cache_limit()));
     return ok(JsonValue(JsonValue::Object{{"ran", JsonValue(static_cast<std::int64_t>(result->ran))},
                                           {"cached", JsonValue(static_cast<std::int64_t>(result->cached))},
+                                          {"kept", JsonValue(static_cast<std::int64_t>(result->kept))},
                                           {"up_to_date", JsonValue(static_cast<std::int64_t>(result->up_to_date))},
                                           {"explained", JsonValue(explain)}}));
 }
