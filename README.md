@@ -12,7 +12,10 @@ sh tools/bootstrap.sh                 # the first sqmake (clang and libc++ 23, a
                                       # then it builds itself: build/sqmake
 build/sqmake test                     # the unit tests and tests/run_check.sh
 build/sqmake                          # builds what build.lua's default() names
-build/sqmake --explain                # each command that would run, and why
+build/sqmake --explain                # each command that would run, and why, and what is left alone
+build/sqmake --verbose                # a line for each command, in place of one line of progress
+build/sqmake --debug --check-kept     # what was left alone compiled again, and compared
+build/sqmake reach                    # how many files see each interface
 build/sqmake -j 4 GOAL                # a goal, four commands at once
 build/sqmake clean
 ```
@@ -60,9 +63,12 @@ echo '{"sq": 1, "command": "build", "args": {"dir": "game"}}' | sqmake call
 ```
 
 `build`, `plan` (every target and its command, in order) and `clean`;
-progress on stderr, the response alone on stdout. A target is rebuilt when an output is missing, its command changed, or an
-input or a header its last compile read is newer. Commands run as argument
-lists, without a shell, each one's output printed whole.
+progress on stderr, the response alone on stdout. A target is rebuilt when an
+output is missing, its command changed, or an input, a header its last compile
+read or a module it imports does not hold what it did: contents, not times. A
+debug build goes further: when an interface changes, only the sources that use
+what changed are compiled again ([docs/spec.md §5.5](docs/spec.md)). Commands
+run as argument lists, without a shell, each one's output printed whole.
 
 ## What it will be
 

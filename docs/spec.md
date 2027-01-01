@@ -56,18 +56,35 @@ there is no quoting and no shell syntax.
 
 A target is rebuilt when any of these holds:
 
-1. it does not exist, or an input is newer than it;
+1. it does not exist;
 2. its command's hash differs from the last time it was built;
-3. a header its compile read has changed (the compiler's dependency file,
-   `-MMD -MF`, records which);
-4. a module it imports has been rebuilt (§5);
+3. an input, or a header its compile read (the compiler's dependency file,
+   `-MMD -MF`, records which), does not hold what it held then;
+4. what a module it imports was made from is not what it was: the module's
+   source, a header that reads, its command, or the same of a module behind
+   it. A debug build's source that makes no module is asked one thing more:
+   whether it used any of what changed (§5.5);
 5. the toolchain's fingerprint (§4.2) differs from the one it was built with.
    The fingerprint is part of every command's hash, so a new compiler or C++
    library rebuilds what it compiled even when the command line reads the
    same.
 
-What sqmake learns between builds (command hashes, dependency files read,
-fingerprints) lives in one small state file in the build folder.
+**Contents, not times** (0.15.0). A file saved again with the same text, or
+touched by a pull, is not changed, and an object that comes out the same is
+not archived or linked again. A file's sha256 is kept with its time and size
+and taken again only when one of those differs. To make something again,
+remove it.
+
+A step that may do more than its outputs say (`target{}` with a stamp file) is
+the exception: what is made from its outputs runs each time it does. `exact =
+true` on a target says that its outputs are all it makes; sqmake's own rules
+(compiles, archives, links, `apk{}`) are exact.
+
+What sqmake learns between builds lives in the build folder's `.sqmake/`: one
+small state file (each target's command hash, and the sums of what it was made
+from), and the text of each module's source as it was last compiled against.
+The state is written at most once a second while a build runs, and when it
+ends.
 
 ## 3. Describing a build
 
@@ -314,6 +331,50 @@ A library written as modules (sqcart, sqdrive) is vendored as sources and
 built by its consumer's toolchain. A compiled module never travels between
 repositories or machines.
 
+### 5.5 What each file used (decided 2027-01-01, 0.15.0)
+
+A source that imports a module can see all of it and everything it passes on,
+and most use little of it: of 109 files a repair in squared compiled, 104 came
+out as they were. So a debug build asks clang what each compile used
+(`-dump-minimization-hints`: the lines of each module's source whose
+declarations it read), and when an interface changes, a source that makes no
+module itself is compiled again only when one of these holds:
+
+- a line it used is not what it was **at the same line number**. Lines added
+  above what it used move it, and the debugger would show the wrong ones, so
+  that is a change too (Jesse, 2027-01-01);
+- a name that the module did not declare before, or declared otherwise, or that
+  an import now brings, is said in its own text, in a header's of its own or in
+  the lines it used: an overload, a specialization or a better match may be
+  found now. An operator is known by its operands' types;
+- the change is one this does not follow: a macro or a condition, a declaration
+  made by a macro, a header an interface includes, how a module is compiled,
+  whether a module has variables to initialize, `import std` added, or what it
+  used is not known.
+
+Comments and the space at the end of a line are no change. Interfaces are
+always compiled again: what they pass on is not theirs to judge, and they are
+cheap. A release build's sources are compiled again for every change, and so
+are all with a clang before 23.
+
+What was left alone is **kept**: `sqmake: 57 kept`. `--explain` says of each
+compile why it runs, by file and line, and of each kept file what changed.
+`--check-kept` compiles everything kept since its last compile again, beside
+its object, and compares: an object that is not the same is named, made again
+by the next build, and the command fails. sqmake's tests do so over a list of
+edits made to break the rule (`tests/used_check.sh`).
+
+The research, and what the rule did on 26 real changes:
+`docs/design/research/rebuild-size.md` in squared's repository.
+
+### 5.6 What each interface reaches (decided 2027-01-01, 0.15.0)
+
+`sqmake reach` prints each interface's source and how many files see it, the
+most first: `109 squared/term/piped_process.cppm`. `sqmake reach --than FILE`,
+FILE being an earlier `reach`, prints the interfaces that reach many more files
+than they did: 20 more, and a quarter more. In GitHub's Actions each is a
+warning on the file. It never fails a check (Jesse, 2027-01-01: "Warn").
+
 ## 6. Running a build
 
 ### 6.1 Stages (decided)
@@ -327,6 +388,21 @@ repositories or machines.
 4. **Check:** each node is marked out of date or not (§2.2).
 5. **Run:** out-of-date nodes whose inputs are ready run on a thread pool;
    progress is reported as they finish.
+
+**What a build says** (0.15.0). In a terminal: one line, written over as the
+build goes, and never wider than the terminal, which is asked each time (a
+phone turns). What the commands say, warnings and errors, is printed whole
+above it, and the build ends with what it came to:
+
+```text
+[####------] 12/52 native_code.cpp
+sqmake: 52 built, 57 kept, 27 s
+```
+
+The count is of what this build has to run; it settles as targets are found to
+be as they should. `--verbose`, and any output that is not a terminal (a file,
+a pipe, `sqmake call`, sqIDE's Home): a line for each command, `[3/109] cxx
+src/a.cpp`, and a failed command's whole command line, as before 0.15.0.
 
 ### 6.2 What it is built from (decided)
 

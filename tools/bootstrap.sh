@@ -84,7 +84,7 @@ unit "$SQL/module.cppm" sq.lua
 "$CXX" $FLAGS -c "$SQL/src/sandbox.cpp" -o "$B/obj/sq.lua/sandbox.cpp.o"
 
 say "sqmake"
-for m in graph state sha256 cache run scan toolchain lua call; do
+for m in graph sha256 files state cache scan used progress reach run toolchain lua call; do
   unit "src/$m.cppm" "sqmake.$m"
 done
 objs="$B/obj/std.o"

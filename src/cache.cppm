@@ -20,6 +20,7 @@
 export module sqmake.cache;
 
 import std;
+import sqmake.files;
 import sqmake.graph;
 import sqmake.sha256;
 
@@ -27,8 +28,9 @@ export namespace sqmake {
 
 class Cache {
 public:
-    /// A cache in `dir`; an empty dir is no cache at all.
-    explicit Cache(std::string dir) : dir_(std::move(dir)) {}
+    /// A cache in `dir`; an empty dir is no cache at all. `files`: what
+    /// each file holds.
+    Cache(std::string dir, Files& files) : dir_(std::move(dir)), files_(files) {}
 
     [[nodiscard]] bool enabled() const noexcept { return !dir_.empty(); }
 
@@ -58,6 +60,11 @@ public:
                 if (d.has_parent_path()) std::filesystem::create_directories(d.parent_path(), ec);
                 whole = std::filesystem::copy_file(entry.path() / "depfile", d, std::filesystem::copy_options::overwrite_existing, ec);
             }
+            if (whole && !t.used.empty()) {
+                // What it used, when the entry says: else it is not known.
+                std::filesystem::remove(t.used, ec);
+                std::filesystem::copy_file(entry.path() / "used", t.used, ec);
+            }
             if (whole) {
                 // Used now: pruning keeps what was used last.
                 std::filesystem::last_write_time(entry.path() / "read", std::filesystem::file_time_type::clock::now(), ec);
@@ -75,7 +82,7 @@ public:
         // What it read, and each file's sum: the entry's manifest and name.
         std::string manifest;
         for (const std::string& f : read) {
-            const auto sum = file_sum(f);
+            const auto sum = files_.hex(f);
             if (!sum) return;  // a file it read is gone already: keep nothing
             manifest += *sum + " " + f + "\n";
         }
@@ -91,16 +98,15 @@ public:
         for (std::size_t i = 0; i < t.outputs.size() && whole; ++i)
             whole = std::filesystem::copy_file(t.outputs[i], tmp / std::format("out{}", i), ec);
         whole = whole && std::filesystem::copy_file(t.depfile, tmp / "depfile", ec);
+        if (whole && !t.used.empty()) {
+            std::error_code none;  // it may not be there
+            std::filesystem::copy_file(t.used, tmp / "used", none);
+        }
         if (whole) {
             std::ofstream(tmp / "read", std::ios::binary) << manifest;
             std::filesystem::rename(tmp, entry, ec);  // another build's, kept first: fine
         }
         std::filesystem::remove_all(tmp, ec);
-    }
-
-    /// A target made these (or put them back): their sums are new.
-    void forget(const std::vector<std::string>& paths) {
-        for (const std::string& p : paths) sums_.erase(p);
     }
 
 private:
@@ -109,7 +115,7 @@ private:
     std::optional<std::string> key_of(const Target& t, std::uint64_t command_hash) {
         std::string text = std::format("{:016x}", command_hash);
         for (const std::string& in : t.inputs) {
-            const auto sum = file_sum(in);
+            const auto sum = files_.hex(in);
             if (!sum) return std::nullopt;
             text += "\n" + in + " " + *sum;
         }
@@ -124,23 +130,14 @@ private:
         while (std::getline(in, line)) {
             const auto space = line.find(' ');
             if (space == std::string::npos) return false;
-            const auto sum = file_sum(line.substr(space + 1));
+            const auto sum = files_.hex(line.substr(space + 1));
             if (!sum || *sum != line.substr(0, space)) return false;
         }
         return true;
     }
 
-    /// A file's sha256, once a build (headers are read by many compiles).
-    std::optional<std::string> file_sum(const std::string& path) {
-        if (auto it = sums_.find(path); it != sums_.end()) return it->second;
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return std::nullopt;
-        const std::string text((std::istreambuf_iterator<char>(in)), {});
-        return sums_[path] = sha256_hex(text);
-    }
-
     std::string dir_;
-    std::map<std::string, std::string> sums_;
+    Files& files_;
 };
 
 /// Keeps the cache under `limit` bytes: when it is over, the entries used
