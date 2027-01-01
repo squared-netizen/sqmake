@@ -606,10 +606,20 @@ inline std::optional<Used> read_used(const std::string& path) {
     return used;
 }
 
-/// clang's own file (-dump-minimization-hints=) read: files under `cwd` by
-/// their path from it, as a build names them. nullopt when it is not there,
-/// or is not what it should be.
-inline std::optional<Used> read_hints(const std::string& path, const std::filesystem::path& cwd) {
+/// The folder commands run in, by every name clang may give it: its own, and
+/// $PWD's when a link leads there (sqterm's home is reached through one).
+inline std::vector<std::filesystem::path> names_of_here() {
+    std::error_code ec;
+    std::vector<std::filesystem::path> out{std::filesystem::current_path(ec)};
+    if (const char* pwd = std::getenv("PWD"); pwd != nullptr && *pwd == '/' && std::filesystem::equivalent(pwd, ".", ec) && !ec)
+        out.emplace_back(std::filesystem::path(pwd).lexically_normal());
+    return out;
+}
+
+/// clang's own file (-dump-minimization-hints=) read: files under `here`,
+/// by any of its names, by their path from it, as a build names them.
+/// nullopt when it is not there, or is not what it should be.
+inline std::optional<Used> read_hints(const std::string& path, const std::vector<std::filesystem::path>& here) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
     const std::string text((std::istreambuf_iterator<char>(in)), {});
@@ -634,7 +644,11 @@ inline std::optional<Used> read_hints(const std::string& path, const std::filesy
         if (said == nullptr || each == nullptr) return std::nullopt;
         std::filesystem::path p = std::filesystem::path(*said).lexically_normal();
         if (p.is_absolute())
-            if (const auto rel = p.lexically_relative(cwd); !rel.empty() && *rel.begin() != "..") p = rel;
+            for (const auto& cwd : here)
+                if (const auto rel = p.lexically_relative(cwd); !rel.empty() && *rel.begin() != "..") {
+                    p = rel;
+                    break;
+                }
         std::vector<LineRange>& out = used[p.string()];
         for (const auto& r : *each) {
             const auto from = line(r.find("from")), to = line(r.find("to"));

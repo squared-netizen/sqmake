@@ -130,7 +130,7 @@ inline int run_attached(const std::vector<std::string>& argv, int out) {
 class Runner {
 public:
     Runner(const Graph& graph, State& state, Files& files, RunOptions options)
-        : graph_(graph), state_(state), files_(files), o_(std::move(options)), cache_(o_.cache, files), cwd_(std::filesystem::current_path()) {
+        : graph_(graph), state_(state), files_(files), o_(std::move(options)), cache_(o_.cache, files), here_(names_of_here()) {
         for (std::size_t i = 0; i < graph_.targets().size(); ++i) {
             const Target& t = graph_.at(i);
             if (t.bmi.empty()) continue;
@@ -403,7 +403,7 @@ private:
             std::error_code ec;
             std::filesystem::remove(t.used, ec);
             if (r.status == 0)
-                if (const auto used = ours(read_hints(hints, cwd_))) write_used(t.used, *used);
+                if (const auto used = ours(read_hints(hints, here_))) write_used(t.used, *used);
             std::filesystem::remove(hints, ec);
         }
         if (r.status == 0 && !t.depfile.empty())
@@ -711,7 +711,7 @@ private:
     Files& files_;
     RunOptions o_;
     Cache cache_;
-    std::filesystem::path cwd_;
+    std::vector<std::filesystem::path> here_;  // the build's folder, by each of its names
     std::set<std::size_t> done_;
     std::chrono::steady_clock::time_point saved_ = std::chrono::steady_clock::now();
 

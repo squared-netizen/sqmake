@@ -160,6 +160,12 @@ for o in little much nothing; do cmp -s "build/again/src/$o.cpp.o" "build/debug/
 cd ..
 ok "changed twice, and over a build that stopped: what a clean build makes"
 
+# The folder reached through a link, as sqterm's home is.
+fresh && ln -s at linked
+(cd linked && "$sqmake" --debug clean && "$sqmake" --debug && sed -i 's/int z;/int z, y;/' src/a.cppm && "$sqmake" --debug) > out.txt 2>&1
+grep -q 'sqmake: 4 kept: ' out.txt || die "through a link: $(cat out.txt)"
+ok "a folder reached through a link: the same"
+
 # An object that is not what its source makes: said, and made again.
 fresh
 (cd at && sed -i 's/int z;/int z, y;/' src/a.cppm && "$sqmake" --debug > /dev/null 2>&1 && printf 'x' >> build/debug/obj/src/nothing.cpp.o)
