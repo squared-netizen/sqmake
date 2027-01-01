@@ -443,7 +443,9 @@ else `~/.cache/sqmake`; `SQMAKE_CACHE=off` is none. Entries are written
 whole, beside, then renamed into place, so builds at once never see half
 of one. It is kept under `$SQMAKE_CACHE_SIZE` megabytes (512 unless said;
 one APK's worth is about 70 MB): after a build over it, the entries used
-longest ago go until it is under four fifths of it (0.9.1).
+longest ago go until it is under four fifths of it (0.9.1). When any of those
+was used in the last day, the build says that the limit does not hold what is
+built here, and one that would (0.15.0): a debug build of sqIDE is 149 MB.
 
 For setup instructions, see [Using sqmake's shared build cache](shared-cache.md).
 

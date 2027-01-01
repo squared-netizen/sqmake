@@ -236,7 +236,14 @@ int main(int argc, char** argv) {
         std::println("sqmake: {} kept compiled again: {}", checked, wrong == 0 ? std::string("all the same") : std::format("{} not the same", wrong));
         if (wrong > 0) return 1;
     }
-    if (const std::size_t gone = sqmake::prune_cache(sqmake::cache_dir(), sqmake::cache_limit()); gone > 0)
-        std::println("sqmake: the cache pruned: {} entries used longest ago removed", gone);
+    const std::uintmax_t limit = sqmake::cache_limit();
+    if (const sqmake::Pruned gone = sqmake::prune_cache(sqmake::cache_dir(), limit); gone.entries > 0) {
+        std::println("sqmake: the cache pruned: {} entries used longest ago removed", gone.entries);
+        constexpr std::uintmax_t mb = 1024 * 1024;
+        if (gone.wanted > 0 && limit > 0)
+            std::println("sqmake: {} of them were used today: {} MB does not hold what is built here (it came to {} MB).\n"
+                         "        SQMAKE_CACHE_SIZE={} in the environment would", gone.wanted, limit / mb, gone.held / mb,
+                         std::bit_ceil(gone.held * 5 / 4 / mb));
+    }
     return 0;
 }

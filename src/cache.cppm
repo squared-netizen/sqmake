@@ -140,11 +140,18 @@ private:
     Files& files_;
 };
 
+/// What pruning took: how many entries, and of them those used in the last
+/// day, which the next builds may well want: the limit is too low for what
+/// is built here.
+struct Pruned {
+    std::size_t entries = 0, wanted = 0;
+    std::uintmax_t held = 0;  // bytes, before
+};
+
 /// Keeps the cache under `limit` bytes: when it is over, the entries used
-/// longest ago are removed until it is under four fifths of it. Returns
-/// how many entries went.
-inline std::size_t prune_cache(const std::string& dir, std::uintmax_t limit) {
-    if (dir.empty()) return 0;
+/// longest ago are removed until it is under four fifths of it.
+inline Pruned prune_cache(const std::string& dir, std::uintmax_t limit) {
+    if (dir.empty()) return {};
     namespace fs = std::filesystem;
     std::error_code ec;
     struct Entry {
@@ -168,15 +175,17 @@ inline std::size_t prune_cache(const std::string& dir, std::uintmax_t limit) {
             }
         }
     }
-    if (total <= limit) return 0;
+    if (total <= limit) return {};
     std::ranges::sort(entries, {}, &Entry::used);
-    std::size_t removed = 0;
+    Pruned removed{.held = total};
+    const auto yesterday = fs::file_time_type::clock::now() - std::chrono::hours(24);
     for (const Entry& e : entries) {
         if (total <= limit / 5 * 4) break;
         fs::remove_all(e.path, ec);
         if (ec) continue;
         total -= e.bytes;
-        ++removed;
+        ++removed.entries;
+        if (e.used > yesterday) ++removed.wanted;
         fs::remove(e.path.parent_path(), ec);  // the key, once it holds nothing
     }
     return removed;

@@ -615,6 +615,12 @@ printf 'inline const char* greeting() { return "cached hello"; }\n' > cc/shared/
 rm -rf cc/two/build
 (cd cc/two && SQMAKE_CACHE=$PWD/../cache "$sqmake" > out.txt 2>&1) && ! grep -q '(cached)' cc/two/out.txt ||
     die "a pruned cache still gave compiles: $(cat cc/two/out.txt)"
+printf '%0*d' 3000000 0 > cc/two/data.txt
+printf 'extern const char data[] = {\n#embed "data.txt"\n};\n' > cc/two/data.cpp
+printf 'toolchain.cxxflags = {"-std=c++23", "-Wno-c23-extensions"}\nlib("data", map({"data.cpp"}, rules.cxx))\ndefault("build/libdata.a")\n' > cc/two/data.lua
+(cd cc/two && SQMAKE_CACHE=$PWD/../cache SQMAKE_CACHE_SIZE=1 "$sqmake" -f data.lua > out.txt 2>&1) &&
+    grep -q 'used today: 1 MB does not hold what is built here' cc/two/out.txt && grep -q 'SQMAKE_CACHE_SIZE=4 ' cc/two/out.txt ||
+    die "a limit too low is not said: $(cat cc/two/out.txt)"
 ok "the shared cache: a second workspace compiles nothing; a changed header is compiled, not taken; pruned to its size"
 
 # sqmake std: import std for a hand build, made once for $CXX and the flags
