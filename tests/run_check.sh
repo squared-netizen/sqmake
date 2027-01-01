@@ -247,6 +247,12 @@ ok "modules: built in order, BMIs per fingerprint, std once; a partition's chang
 [ "$("$sqmake" -C mods reach | tr '\n' ',')" = "3 src/words.cppm,2 src/greet.cppm," ] || die "reach: $("$sqmake" -C mods reach)"
 printf '3 src/words.cppm\n' > before.txt
 "$sqmake" -C mods reach --than before.txt | grep -q 'no interface reaches many more files' || die "reach --than"
+mkdir -p far/src && printf 'export module low;\n' > far/src/low.cppm
+for i in $(seq 25); do printf 'import low;\n' > far/src/f$i.cpp; done
+printf 'lib("far", map(glob("src/*.cpp*"), rules.module))\n' > far/build.lua
+printf '2 src/low.cppm\n' > before.txt
+"$sqmake" -C far reach --than before.txt | grep -qx 'src/low.cppm reaches 25 files now, 2 before: a change to it can compile them all again' || die "reach --than, more"
+GITHUB_ACTIONS=true GITHUB_WORKSPACE=$PWD "$sqmake" -C far reach --than before.txt | grep -q '^::warning file=far/src/low.cppm,title=' || die "reach --than, a warning"
 ok "reach: how many files see each interface, and which see many more"
 
 # What each file used (spec §5.5), of a debug build by a clang that says it:

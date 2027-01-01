@@ -185,10 +185,14 @@ int main(int argc, char** argv) {
         if (!in) return fail("cannot read " + than);
         const std::string before((std::istreambuf_iterator<char>(in)), {});
         const auto more = sqmake::grew(sqmake::read_reach(before), now);
-        const bool actions = std::getenv("GITHUB_ACTIONS") != nullptr;
-        for (const auto& g : more)
-            std::println("{}{} reaches {} files now, {} before: a change to it can compile them all again",
-                         actions ? "::warning file=" + g.source + "::" : std::string(), g.source, g.is, g.was);
+        // GitHub names a file from the repository's folder, not the build's.
+        const char* repository = std::getenv("GITHUB_ACTIONS") != nullptr ? std::getenv("GITHUB_WORKSPACE") : nullptr;
+        for (const auto& g : more) {
+            if (repository != nullptr)
+                std::print("::warning file={},title=An interface reaches further::",
+                           std::filesystem::absolute(g.source, ec).lexically_normal().lexically_relative(repository).string());
+            std::println("{} reaches {} files now, {} before: a change to it can compile them all again", g.source, g.is, g.was);
+        }
         if (more.empty()) std::println("sqmake: no interface reaches many more files");
         return 0;
     }
